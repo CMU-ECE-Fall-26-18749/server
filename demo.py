@@ -53,7 +53,7 @@ def main():
 
     if args.component == "test":
         name = ("milestone3_demo.py" if args.mode == "milestone-3"
-                else "milestone4_demo.py")
+                else "milestone5_demo.py")
         subprocess.run([
             str(VENV_PYTHON), str(SERVER / "tests" / name),
         ], check=True)
@@ -78,7 +78,7 @@ def main():
 
     if role == "rm":
         script = SERVER / "rm.py"
-        flags = []
+        flags = ["--auto-resume"]
     elif role == "gfd":
         script = SERVER / "gfd.py"
         flags = [
@@ -128,9 +128,6 @@ def main():
             for host in backup_hosts:
                 flags += ["--backup_url", f"ws://{host}"]
     else:
-        if args.mode == "active":
-            parser.error("the current client checkout only supports S1; "
-                         "use the Milestone 4 protocol test for active mode")
         script = ROOT / "client" / "client.py"
         flags = [
             "--client_id", role.upper(),

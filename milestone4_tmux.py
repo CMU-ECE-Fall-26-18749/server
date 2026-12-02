@@ -67,7 +67,7 @@ def split(pane):
                 "-P", "-F", "#{pane_id}", SHELL).stdout.strip()
 
 
-def start(mode):
+def start(mode, auto_resume=False):
     gfd_url = f"ws://{COORDINATOR}:9000"
     coordinator = tmux("new-session", "-d", "-s", SESSION, "-n", "Coordinator",
                        "-x", "160", "-y", "50", "-c", str(ROOT), "-P", "-F",
@@ -86,7 +86,8 @@ def start(mode):
                    "-c", str(ROOT), "-P", "-F", "#{pane_id}", SHELL).stdout.strip()
         panes[replica_id] = lfd, split(lfd)
 
-    launch(coordinator, "RM", "server/rm.py", "--host", COORDINATOR)
+    launch(coordinator, "RM", "server/rm.py", "--host", COORDINATOR,
+           *(["--auto-resume"] if auto_resume else []))
     wait_for("RM", lambda: health(COORDINATOR, 9001)["member_count"] == 0)
     launch(gfd, "GFD", "server/gfd.py", "--host", COORDINATOR, "--mode", mode,
            "--rm_url", f"ws://{COORDINATOR}:9001")

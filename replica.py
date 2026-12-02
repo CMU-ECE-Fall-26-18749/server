@@ -4,6 +4,8 @@ import argparse
 import asyncio
 import contextlib
 import json
+import os
+import signal
 import uuid
 from contextlib import asynccontextmanager
 
@@ -33,15 +35,28 @@ class Replica:
         self.changed = asyncio.Condition()
         self.control_lock = asyncio.Lock()
 
+    def resumed(self, signum, frame):
+        # SIGCONT runs before buffered requests can use the old role or state.
+        self.boot_id = uuid.uuid4().hex
+        self.ready = False
+        self.snapshot_received = False
+        self.primary_id = None
+        self.members = {}
+        log(f"{self.replica_id}: Resumed; i_am_ready=0; synchronizing", "state")
+
     async def exchange(self, ws, after=None, ready=False, primary_ready=False):
+        generation = self.boot_id
         await ws.send(json.dumps({
-            "boot_id": self.boot_id,
+            "boot_id": generation,
             "cursor": self.value,
             "after": after,
             "ready": ready,
             "primary_ready": primary_ready,
         }))
-        return json.loads(await asyncio.wait_for(ws.recv(), 3))
+        snapshot = json.loads(await asyncio.wait_for(ws.recv(), 3))
+        if generation != self.boot_id:
+            raise ValueError("replica resumed during control exchange")
+        return snapshot
 
     async def replay(self, ws, target):
         while self.value < target:
@@ -197,10 +212,12 @@ class Replica:
 
 def create_app(replica_id, mode, gfd_url, checkpoint_interval):
     replica = Replica(replica_id, mode, gfd_url, checkpoint_interval)
+    if hasattr(signal, "SIGCONT"):
+        signal.signal(signal.SIGCONT, replica.resumed)
 
     @asynccontextmanager
     async def lifespan(app):
-        log(f"{replica_id}: i_am_ready=0", "state")
+        log(f"{replica_id}: i_am_ready=0 pid={os.getpid()}", "state")
         tasks = [asyncio.create_task(replica.control())]
         if mode == "passive":
             tasks.append(asyncio.create_task(replica.checkpoints()))
@@ -321,6 +338,7 @@ def create_app(replica_id, mode, gfd_url, checkpoint_interval):
                     "replica_id": replica_id,
                     "boot_id": replica.boot_id,
                     "status": "alive",
+                    "pid": os.getpid(),
                     "heartbeat_count": count,
                 })
                 log(f"{replica_id}: [{count}] Sent heartbeat reply to {lfd_id}", "heartbeat")

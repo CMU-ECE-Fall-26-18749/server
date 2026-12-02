@@ -46,6 +46,7 @@ def create_app(heartbeat_interval=2.0, timeout=3.0, mode="passive",
     sequencer = Sequencer()
     members = {}
     lfds = {}
+    failed = {}
     clients = {}
     version = 0
     candidate = None
@@ -95,7 +96,8 @@ def create_app(heartbeat_interval=2.0, timeout=3.0, mode="passive",
                                    open_timeout=timeout, proxy=None) as ws:
                     while True:
                         changed.clear()
-                        snapshot = {**membership(), "candidate": candidate,
+                        snapshot = {**membership(), "failed": list(failed.values()),
+                                    "candidate": candidate,
                                     "last_sequence": len(sequencer.history)}
                         await ws.send(json.dumps(snapshot))
                         reply = json.loads(await asyncio.wait_for(ws.recv(), timeout))
@@ -104,8 +106,16 @@ def create_app(heartbeat_interval=2.0, timeout=3.0, mode="passive",
                                 and selected != candidate):
                             candidate = selected
                             await publish()
-                        await changed.wait()
-            except (OSError, TimeoutError, WebSocketException, ValueError, KeyError):
+                        if version == snapshot["version"]:
+                            for recovery in reply.get("resume", []):
+                                session = lfds.get(recovery["lfd_id"])
+                                if session and recovery["replica_id"] in failed:
+                                    await session["ws"].send_json({"type": "resume", **recovery})
+                        try:
+                            await asyncio.wait_for(changed.wait(), 1)
+                        except TimeoutError:
+                            pass
+            except (OSError, TimeoutError, WebSocketException, ValueError, KeyError, RuntimeError):
                 await asyncio.sleep(0.5)
 
     async def set_member(replica_id, lfd_id, url, boot_id, alive):
@@ -125,10 +135,11 @@ def create_app(heartbeat_interval=2.0, timeout=3.0, mode="passive",
                 new_member["ready"] = not sequencer.history and (
                     mode == "active" or not any(m["ready"] for m in members.values())
                 )
+            failed.pop(replica_id, None)
             members[replica_id] = new_member
             action = "add"
         elif replica_id in members:
-            del members[replica_id]
+            failed[replica_id] = dict(members.pop(replica_id))
             action = "delete"
         else:
             return
@@ -206,7 +217,7 @@ def create_app(heartbeat_interval=2.0, timeout=3.0, mode="passive",
             if lfd_id in lfds or any(item["replica_id"] == replica_id
                                      for item in lfds.values()):
                 raise ValueError("duplicate LFD or replica identity")
-            session = {"pong": asyncio.Event(), "count": 0, "replica_id": replica_id}
+            session = {"pong": asyncio.Event(), "count": 0, "replica_id": replica_id, "ws": ws}
             lfds[lfd_id] = session
             log(f"GFD: Registered {lfd_id} for {replica_id}", "info")
 
